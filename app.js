@@ -275,15 +275,19 @@ function sendOrder() {
     if (!new RegExp(cfg.phonePattern).test(num)) return fieldError('phone', 'رقم الهاتف غير صحيح');
   }
   const ids = Object.keys(cart).filter(k => byId(k) && avail(byId(k)));
+  const split = n => { n = String(n).trim(); const m = n.match(/[\s(]*(باكيت|بدون)[\s)]*$/); return m ? [n.slice(0, m.index).replace(/\s*\/\s*$/, '').replace(/[\s(]+$/, '').trim() || n, m[1]] : [n, '']; };
+  const LN = '━━━━━━━━━━━━━━';
   const items = ids.map((k, i) => {
-    const p = byId(k), qn = cart[k];
-    return `${i + 1}. *${p.name}*\n   ${qn} × ${fmt(priceOf(p))} = ${money(priceOf(p) * qn)}`;
-  }).join('\n');
-  const customer = cfg.customerFields.map(d => v[d.id] && `${d.label}: ${v[d.id]}`).filter(Boolean).join('\n');
-  const no = Date.now().toString().slice(-6);
-  const m = { brand: cfg.brand.name, date: new Date().toLocaleString('ar-IQ'), orderId: no,
-    warehouse: lists().length > 1 ? '🏬 المذخر: ' + curList().name + '\n' : '', items, total: money(t), customer };
-  const msg = cfg.messageTemplate.replace(/\{(\w+)\}/g, (_, k) => m[k] ?? '');
+    const p = byId(k), qn = cart[k], [nm, pk] = split(p.name);
+    return `${i + 1}) *${nm}*\n    🏷 ${label(p.type)}${pk ? '  │  📦 ' + pk : ''}\n    🔢 ${qn} × ${fmt(priceOf(p))} = *${money(priceOf(p) * qn)}*`;
+  }).join('\n' + '┈┈┈┈┈┈┈┈┈┈┈┈┈┈' + '\n');
+  const qsum = ids.reduce((a, k) => a + cart[k], 0), no = Date.now().toString().slice(-6);
+  const cl = f => v[f] ? v[f] : '';
+  const msg = [`📦 *طلب جديد — ${cfg.brand.short || cfg.brand.name}*`, LN,
+    `🆔 رقم الطلب: *#${no}*`, `📅 ${new Date().toLocaleString('ar-IQ')}`, lists().length > 1 ? `🏬 المذخر: *${curList().name}*` : '', LN,
+    '*👤 الصيدلية*', cl('name') && `🏥 ${cl('name')}`, cl('phone') && `📞 ${cl('phone')}`, cl('address') && `📍 ${cl('address')}`, cl('notes') && `📝 ${cl('notes')}`, LN,
+    `*🛒 المواد (${ids.length} صنف)*`, '', items, LN,
+    `🔢 مجموع الكميات: *${qsum}*`, `💰 *المجموع الكلي: ${money(t)}*`].filter(x => x !== '').join('\n');
   const url = `https://wa.me/${digits(curList().whatsapp || cfg.whatsapp)}?text=${encodeURIComponent(msg)}`;
   if (OAPI.on) storeOrder(no, v, ids, t);
   ls.set('last_v2', { list: cur, items: Object.fromEntries(ids.map(k => [k, cart[k]])), at: Date.now() });
@@ -339,7 +343,7 @@ const myOrders = () => ls.get(MY, []);
 function storeOrder(no, v, ids, total) {
   const now = Date.now();
   const o = { id: OAPI.newId(), no, localMs: now, cust: v, warehouse: { id: cur, name: curList().name || '' },
-    items: ids.map(k => { const p = byId(k); return { id: k, name: p.name, qty: cart[k], price: priceOf(p), prepared: null }; }),
+    items: ids.map(k => { const p = byId(k); return { id: k, name: p.name, type: p.type, qty: cart[k], price: priceOf(p), prepared: null }; }),
     total, status: 'new', repNote: '', holdReason: '', history: [{ s: 'new', at: now, note: '' }] };
   const recs = myOrders(); recs.unshift({ id: o.id, o, synced: false, doc: null, seen: 'new' }); ls.set(MY, recs.slice(0, 40));
   OAPI.createOrder(o, true).then(() => patchRec(o.id, r => { r.synced = true; })).catch(() => {});

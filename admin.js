@@ -151,8 +151,18 @@ async function loadRepo() {
   D = clone(data); D.products.forEach((p, i) => p._u = i); nextU = D.products.length;
   pending.clear(); delImgs.clear();
   const dr = ls.get('adm_draft', null);
-  if (dr && dr.commit === commit) { D = dr.D; nextU = dr.nextU; (dr.del || []).forEach(x => delImgs.add(x)); D._restored = true; }
+  if (dr && dr.commit === commit) { D = dr.D; nextU = dr.nextU; (dr.del || []).forEach(x => delImgs.add(x)); D._restored = true;
+    const pi = ls.get('adm_pimgs', {});
+    for (const n of Object.keys(pi)) if (D.products.some(p => p.image === n)) { try { const full = d2b(pi[n].f), thumb = d2b(pi[n].t); pending.set(n, { full, thumb, url: URL.createObjectURL(thumb) }); } catch {} }
+  }
 }
+// صور المسودة (لم تُنشر بعد) تُحفظ على الجهاز حتى لا تضيع عند إعادة تحميل الصفحة أو القفل التلقائي
+const b2d = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+const d2b = u => { const m = u.match(/^data:([^;]+);base64,(.*)$/), bin = atob(m[2]), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type: m[1] }); };
+async function savePending() {
+  try { const o = {}; for (const [n, im] of pending) o[n] = { f: await b2d(im.full), t: await b2d(im.thumb) }; ls.set('adm_pimgs', o); } catch {}
+}
+function clearDraft() { ls.del('adm_draft'); ls.del('adm_pimgs'); }
 function persist() { ls.set('adm_draft', { commit: base.commit, D, nextU, del: [...delImgs] }); }
 function touch() { persist(); drawPub(); }
 
@@ -284,7 +294,7 @@ function renderLogin(msg) {
   };
   go.onclick = submit; pw.onkeydown = e => { if (e.key === 'Enter') submit(); };
   const reset = el('button', { type: 'button', className: 'link', textContent: 'نسيت كلمة المرور؟ إعادة الإعداد',
-    onclick: () => { if (confirm('سيُحذف المفتاح المحفوظ على هذا الجهاز وتُنشئ كلمة مرور جديدة (لا يتأثر الكتالوج). متابعة؟')) { ls.del('adm_box'); ls.del('adm_draft'); renderSetup(); } } });
+    onclick: () => { if (confirm('سيُحذف المفتاح المحفوظ على هذا الجهاز وتُنشئ كلمة مرور جديدة (لا يتأثر الكتالوج). متابعة؟')) { ls.del('adm_box'); clearDraft(); renderSetup(); } } });
   app().replaceChildren(el('div', { className: 'gate' }, gateLogo(), el('h1', { textContent: 'لوحة المندوب' }), el('p', { className: 'sub', textContent: 'أدخل كلمة المرور للمتابعة' }),
     el('div', { className: 'box' }, el('div', { className: 'fld' }, pw), err, go), el('div', { style: 'text-align:center' }, reset)));
   setTimeout(() => pw.focus(), 50);
@@ -441,7 +451,7 @@ function openEditor(p) {
       }
       if (newImg) {
         const old = target.image, nm = 'item-' + Date.now().toString(36) + '.jpg';
-        pending.set(nm, newImg); target.image = nm;
+        pending.set(nm, newImg); target.image = nm; savePending();
         if (old && base.paths.has('images/' + old) && !D.products.some(q => q !== target && q.image === old)) ['images/', 'thumbs/'].forEach(d => base.paths.has(d + old) && delImgs.add(d + old));
       }
       if (isNew) D.products.push(target);
@@ -650,20 +660,25 @@ function openPublish() {
       try { await publish(ch); close(); done(); } catch (e) { this.disabled = false; this.textContent = 'نشر الآن'; if (e.perm) { close(); permBox(); } else toast(e.message); if (e.conflict) { close(); conflictBox(); } } } })]);
 }
 function discard() {
-  D = clone(base.data); D.products.forEach((p, i) => p._u = i); nextU = D.products.length; pending.clear(); delImgs.clear(); ls.del('adm_draft'); drawTab(); drawPub(); toast('تم تجاهل التعديلات');
+  D = clone(base.data); D.products.forEach((p, i) => p._u = i); nextU = D.products.length; pending.clear(); delImgs.clear(); clearDraft(); drawTab(); drawPub(); toast('تم تجاهل التعديلات');
 }
 function conflictBox() {
   modal('تعديل من مكان آخر', [el('p', { textContent: 'تم تعديل ملفات الكتالوج في GitHub من جهة أخرى بعد فتحك للوحة، ولذلك أوقفنا النشر حتى لا تُمحى تعديلاتها. حمّل أحدث نسخة ثم أعد تعديلاتك (يمكنك أولاً تنزيل نسخة احتياطية).' })], close => [
     el('button', { type: 'button', className: 'btn ghost', textContent: 'تنزيل مسودتي', onclick: () => { const b = new Blob([JSON.stringify(outFiles(), null, 2)], { type: 'application/json' }); const a = el('a', { href: URL.createObjectURL(b), download: 'my-draft.json' }); document.body.append(a); a.click(); a.remove(); } }),
-    el('button', { type: 'button', className: 'btn', textContent: 'تحميل أحدث نسخة', onclick: async () => { close(); ls.del('adm_draft'); spinner(); await loadRepo(); renderApp(); } })]);
+    el('button', { type: 'button', className: 'btn', textContent: 'تحميل أحدث نسخة', onclick: async () => { close(); clearDraft(); spinner(); await loadRepo(); renderApp(); } })]);
 }
+let lastFixed = [];
 async function publish(ch) {
+  lastFixed = [];
   const ref = await gh(`/repos/${RP}/git/ref/heads/${BR}`), latest = ref.object.sha;
   const lc = await gh(`/repos/${RP}/git/commits/${latest}`);
   if (latest !== base.commit) {   // تغيّر المستودع: تأكد أن ملفات البيانات لم تُمَس
     const tr = await gh(`/repos/${RP}/git/trees/${lc.tree.sha}?recursive=1`);
     for (const f of FILES) { const e = tr.tree.find(x => x.path === f); if (!e || e.sha !== base.shas[f]) throw Object.assign(new Error('تعارض: تغيّرت الملفات في GitHub'), { conflict: true }); }
   }
+  // صورة مذكورة في الصنف لكنها غير موجودة في المستودع ولا في المسودة (بسبب خلل قديم): تُصفَّر بدل أن تبقى رابطاً مكسوراً
+  const dangling = D.products.filter(p => p.image && !pending.has(p.image) && !base.paths.has('images/' + p.image));
+  if (dangling.length) { dangling.forEach(p => { p.image = ''; }); persist(); lastFixed = dangling.map(p => p.name.trim()); }
   const o = outFiles(), entries = [];
   for (const f of changedFiles()) entries.push({ path: f, mode: '100644', type: 'blob', content: JSON.stringify(o[f], null, 2) + '\n' });
   const used = new Set(D.products.map(p => p.image));
@@ -681,12 +696,13 @@ async function publish(ch) {
   const msg = 'تحديث من لوحة المندوب: ' + (ch.map(c => c.replace(/^\S+\s/, '').split(':')[0]).slice(0, 3).join('، ') || 'تعديلات');
   const commit = await gh(`/repos/${RP}/git/commits`, 'POST', { message: msg, tree: tree.sha, parents: [latest] });
   await gh(`/repos/${RP}/git/refs/heads/${BR}`, 'PATCH', { sha: commit.sha });
-  ls.del('adm_draft');
+  clearDraft();
   await loadRepo();
 }
 function done() {
   renderApp();
   modal('تم النشر ✅', [el('p', { style: 'font-weight:700', textContent: 'حُفظت التعديلات في GitHub. ستظهر لجميع الصيادلة خلال دقيقة إلى دقيقتين.' }),
+    ...(lastFixed.length ? [el('p', { style: 'color:#b42318;font-weight:700;margin-top:8px', textContent: '⚠ لم تكن صورة هذه الأصناف موجودة في GitHub فأُزيل رابطها: ' + lastFixed.join('، ') + ' — أضف صورتها من جديد وانشر.' })] : []),
     el('p', { style: 'color:var(--muted);font-size:13.5px;margin-top:8px', textContent: 'إن كان التطبيق مفتوحاً عند أحدهم فسيأخذ الأسعار الجديدة عند فتحه التالي.' })], close => [
     el('a', { className: 'btn', href: './', target: '_blank', rel: 'noopener', textContent: 'فتح التطبيق', style: 'text-decoration:none' }), el('button', { type: 'button', className: 'btn ghost', textContent: 'إغلاق', onclick: close })]);
 }
